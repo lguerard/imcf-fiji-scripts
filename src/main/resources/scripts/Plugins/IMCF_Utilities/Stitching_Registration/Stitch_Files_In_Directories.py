@@ -37,26 +37,6 @@ from imcflibs.imagej import misc
 # ─── Functions ────────────────────────────────────────────────────────────────
 
 
-def fix_ij_dirs(path):
-    """Use forward slashes in directory paths
-
-    Parameters
-    ----------
-    path : string
-        a directory path obtained from dialogue or script parameter
-
-    Returns
-    -------
-    string
-        a more robust path with forward slashes as separators
-    """
-
-    fixed_path = str(path).replace("\\", "/")
-    fixed_path = fixed_path + "/"
-
-    return fixed_path
-
-
 def write_tileconfig(
     source, dimensions, imagenames, x_coordinates, y_coordinates, z_coordinates
 ):
@@ -383,7 +363,6 @@ if __name__ == "__main__":
     # In case script is ran batch
     source_info = pathtools.parse_path(source)
     source = source_info["full"]
-    # source = fix_ij_dirs(source)
     all_source_dirs = pathtools.find_dirs_containing_filetype(source, filetype)
 
     if only_register:
