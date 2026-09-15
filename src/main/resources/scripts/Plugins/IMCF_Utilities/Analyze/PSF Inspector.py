@@ -354,37 +354,30 @@ def rescale_image(imp, width, height):
     return imp2
 
 
-def gaussian_fit_half_max_k(fit_results, half_max):
-    """Compute the exponent term for a Gaussian fit's half-max crossing
+def fwhm_from_sigma(fit_results, voxel_size):
+    """Compute the FWHM of a Gaussian fit from its sigma parameter
 
-    Given CurveFitter GAUSSIAN fit parameters and a profile's half-max
-    value, returns ``k`` such that ``FWHM = 2 * voxel_size * sqrt(k)``.
-    Kept separate from the final sqrt so callers can apply their own
-    error-handling to each step (a log-domain failure here generally means
-    the fit itself is unusable, while a later sqrt-domain failure on a
-    negative ``k`` is treated as "FWHM undefined, use 0").
+    For a Gaussian ``y = a + (b-a)*exp(-(x-c)^2/(2*d^2))``, the half-max
+    fraction ``(half_max - a) / (b - a)`` is always exactly 0.5 regardless
+    of the data, so the FWHM reduces to the closed form
+    ``2 * d * sqrt(2 * ln 2)`` — no need to sample the fitted curve to find
+    an empirical half-max height.
 
     Parameters
     ----------
     fit_results : list(float)
         Parameters returned by CurveFitter.getParams() for a GAUSSIAN fit
         (baseline, amplitude, center, sigma)
-    half_max : float
-        Half-max intensity value of the profile being fitted
+    voxel_size : float
+        Voxel size (nm) along the axis the profile was taken on
 
     Returns
     -------
     float
-        The k term
-
-    Raises
-    ------
-    ValueError, ZeroDivisionError
-        If the fit parameters make the half-max unreachable (e.g. a flat or
-        inverted fit); callers are expected to catch these.
+        FWHM in the same unit as voxel_size
     """
-    base, amplitude, _center, sigma = fit_results[:4]
-    return -2 * sigma * sigma * math.log((half_max - base) / (amplitude - base))
+    sigma = fit_results[3]
+    return 2 * abs(sigma) * voxel_size * math.sqrt(2 * math.log(2))
 
 
 # ─── VARIABLES ──────────────────────────────────────────────────────────────────
@@ -722,17 +715,15 @@ if __name__ == "__main__":
                     for i in range(amplitude):
                         x_plot_ax_real.append((i - amplitude / 2) * z_voxel)
                         y_plot_ax_real.append(
-                            z_profile_y[best_slice - amplitude / 2 + i]
+                            z_profile_y[best_slice - 1 - amplitude / 2 + i]
                         )
                         max_graph = max(y_plot_ax_real[i], max_graph)
 
-                    y_min = 66000
-                    y_max = 0
                     x_plot_ax_fit = []
                     y_plot_ax_fit = []
                     for i in range(amplitude * 4):
                         x_plot_ax_fit.append((i / 4.0 - amplitude / 2.0) * z_voxel)
-                        x = best_slice - amplitude / 2.0 + i / 4.0
+                        x = best_slice - 1 - amplitude / 2.0 + i / 4.0
                         y_plot_ax_fit.append(
                             fit_results[0]
                             + (fit_results[1] - fit_results[0])
@@ -743,13 +734,10 @@ if __name__ == "__main__":
                         )
 
                         max_graph = max(y_plot_ax_fit[i], max_graph)
-                        y_min = min(y_min, y_plot_ax_fit[i])
-                        y_max = max(y_max, y_plot_ax_fit[i])
 
-                    HM = (y_max - y_min) / 2
                     try:
-                        k = gaussian_fit_half_max_k(fit_results, HM)
-                    except (ValueError, ZeroDivisionError):
+                        FWHMa = fwhm_from_sigma(fit_results, z_voxel)
+                    except (ValueError, ZeroDivisionError, TypeError):
                         IJ.log(
                             "ISSUE WITH CHANNEL "
                             + str(channel)
@@ -775,10 +763,6 @@ if __name__ == "__main__":
                         avg_FWHM_Y[channel - 1].append(None)
                         avg_FWHM_Z[channel - 1].append(None)
                         continue
-                    try:
-                        FWHMa = 2 * z_voxel * math.sqrt(k)
-                    except ValueError:
-                        FWHMa = 0
 
                     fwhm_axial_plot = Plot(
                         "FWHM axial", "Z", "Intensity", x_plot_ax_fit, y_plot_ax_fit
@@ -842,8 +826,6 @@ if __name__ == "__main__":
                     y_plot_lat_real = []
                     yy_plot_lat_real = []
 
-                    y_min = 66000
-                    y_max = 0
                     max_graph = 0
                     for i in range(2 * LATERAL_PROFILE_HALF_WIDTH + 1):
                         x_plot_lat_real.append(
@@ -895,13 +877,10 @@ if __name__ == "__main__":
                         max_graph = max(
                             max(y_plot_lat_fit[i], yy_plot_lat_fit[i]), max_graph
                         )
-                        y_min = min(y_min, min(y_plot_lat_fit[i], yy_plot_lat_fit[i]))
-                        y_max = max(y_max, max(y_plot_lat_fit[i], yy_plot_lat_fit[i]))
 
-                    HM = (y_max - y_min) / 2
                     try:
-                        k = gaussian_fit_half_max_k(fit_results_lateral_1, HM)
-                    except (ValueError, ZeroDivisionError):
+                        FWHMl = fwhm_from_sigma(fit_results_lateral_1, xy_voxel)
+                    except (ValueError, ZeroDivisionError, TypeError):
                         IJ.log(
                             "ISSUE WITH CHANNEL "
                             + str(channel)
@@ -909,19 +888,11 @@ if __name__ == "__main__":
                             + str(region_index)
                             + ", WILL BE SKIPPED"
                         )
-
-                    try:
-                        FWHMl = 2 * xy_voxel * math.sqrt(k)
-                    except ValueError:
                         FWHMl = 0
 
                     try:
-                        ky = gaussian_fit_half_max_k(fit_results_lateral_2, HM)
-                    except ZeroDivisionError:
-                        ky = 0
-                    try:
-                        FWHMly = 2 * xy_voxel * math.sqrt(ky)
-                    except ValueError:
+                        FWHMly = fwhm_from_sigma(fit_results_lateral_2, xy_voxel)
+                    except (ValueError, ZeroDivisionError, TypeError):
                         FWHMly = 0
 
                     fwhm_lateral_plot = Plot(
