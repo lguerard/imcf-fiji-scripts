@@ -411,7 +411,7 @@ def duplicate_imp_and_calibrate(
         stop_t = specific_t
 
     imp_dup = Duplicator().run(
-        imp, start_chnl, stop_chnl, start_z, stop_z, start_t, start_z
+        imp, start_chnl, stop_chnl, start_z, stop_z, start_t, stop_t
     )
     imp_dup.setCalibration(imp.getCalibration())
     return imp_dup
