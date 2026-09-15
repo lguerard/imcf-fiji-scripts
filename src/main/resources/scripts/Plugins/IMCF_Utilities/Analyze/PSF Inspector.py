@@ -447,10 +447,12 @@ def reslice_based_on_roi(
         imp.setSlice(slice_number)
 
     if do_y:
-        line_size = ROI_size if ROI_size <= imp.getHeight() else imp.getHeight()
+        # line_size = ROI_size if ROI_size <= imp.getHeight() else imp.getHeight()
+        line_size = min(ROI_size, imp.getHeight())
         line_roi = Line(line_start, 0, line_start, line_size)
     else:
-        line_size = ROI_size if ROI_size <= imp.getWidth() else imp.getWidth()
+        line_size = min(ROI_size, imp.getWidth())
+        # line_size = ROI_size if ROI_size <= imp.getWidth() else imp.getWidth()
         line_roi = Line(0, line_start, line_size, line_start)
     imp.setRoi(line_roi)
     output = (
