@@ -55,11 +55,6 @@ from omero.cmd import OriginalMetadataRequest
 from omero.gateway.exception import DSAccessException
 # ─── FUNCTIONS ──────────────────────────────────────────────────────────────────
 
-def BFImport(indivFile):
-    """Import the file using BioFormats
-
-# ─── FUNCTIONS ──────────────────────────────────────────────────────────────────
-
 
 def coord_brightest_point(input_imp, selected_roi, best_slice):
     """Get the brightest spot coordinates in an image
