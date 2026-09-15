@@ -1573,8 +1573,8 @@ if __name__ == "__main__":
                 )
             )
             if delete_previous_kv:
-                omerotools.delete_annotation(user_client, image_wpr)
-                omerotools.delete_annotation(user_client, dataset_wpr)
+                omerotools.delete_keyvalue_annotations(user_client, image_wpr)
+                omerotools.delete_keyvalue_annotations(user_client, dataset_wpr)
             omerotools.add_keyvalue_annotation(
                 user_client, image_wpr, kv_dict, "PSF Inspector"
             )
