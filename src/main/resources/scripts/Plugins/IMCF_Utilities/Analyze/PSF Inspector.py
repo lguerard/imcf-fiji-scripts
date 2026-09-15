@@ -35,9 +35,9 @@ from java.awt import Color, Font
 # java imports
 from java.lang import Double, Long, String
 from java.util import ArrayList
-
 from omero.gateway.model import ImageData
 from omero.model import NamedValue
+
 # ─── FUNCTIONS ──────────────────────────────────────────────────────────────────
 
 
@@ -59,19 +59,12 @@ def coord_brightest_point(input_imp, selected_roi, best_slice):
         Dictionary with the X and Y coordinates of the brightest spot
     """
 
-    # temp_roi = Roi(round(x_loc - x_range/2), round(y_loc - y_range/2), x_range, y_range)
     input_imp.setRoi(selected_roi)
     input_imp_dup = Duplicator().run(input_imp, 1, 1, best_slice, best_slice, 1, 1)
     input_imp_dup.setCalibration(input_imp.getCalibration())
-    # IJ.run(input_imp_dup, "32-bit", "stack")
-    # imp_proj_avg = ZProjector.run(input_imp_dup,"avg",1,100)
-
-    # imp_proj_avg_16bit = Duplicator().run(imp_proj_avg)
-    # IJ.run(imp_proj_avg_16bit, "16-bit", "stack")
     temp_stats = input_imp_dup.getStatistics()
     IJ.run(input_imp_dup, "Subtract...", "value=" + str(round(temp_stats.max - 1)))
     IJ.run(input_imp_dup, "Find Maxima...", "prominence=1 output=[Point Selection]")
-    # imp_proj_avg_16bit.show()
     max_roi = input_imp_dup.getRoi()
 
     bright_spots = {
@@ -103,7 +96,6 @@ def scan_for_best_slice(input_imp, selected_roi):
     best_slice = 0
     max_stack = 0
     min_stack = 65500
-    # max_int    = 0
 
     input_imp.setRoi(selected_roi)
     input_imp_dup = Duplicator().run(input_imp, 1, 1, 1, input_imp.getNSlices(), 1, 1)
@@ -112,9 +104,7 @@ def scan_for_best_slice(input_imp, selected_roi):
     for slice in range(1, input_imp_dup.getNSlices() + 1):
         input_imp_dup.setSlice(slice)
         slice_stats = input_imp_dup.getStatistics()
-        # pixel_value = input_imp.getPixel(bright_spot['X_coord'], bright_spot['Y_coord'])[0]
         if slice_stats.max > max_stack:
-            # max_int    = pixel_value
             max_stack = slice_stats.max
             min_stack = slice_stats.min
             best_slice = slice
@@ -286,7 +276,6 @@ def bg_subtraction(imp, slice_number=None, roi=None, stat_to_use="mean"):
         imp.setRoi(roi)
     bg_stats = imp.getStatistics()
     IJ.run(imp, "Select None", "")
-    # imp.show()
 
     IJ.run(
         imp,
@@ -365,6 +354,39 @@ def rescale_image(imp, width, height):
     return imp2
 
 
+def gaussian_fit_half_max_k(fit_results, half_max):
+    """Compute the exponent term for a Gaussian fit's half-max crossing
+
+    Given CurveFitter GAUSSIAN fit parameters and a profile's half-max
+    value, returns ``k`` such that ``FWHM = 2 * voxel_size * sqrt(k)``.
+    Kept separate from the final sqrt so callers can apply their own
+    error-handling to each step (a log-domain failure here generally means
+    the fit itself is unusable, while a later sqrt-domain failure on a
+    negative ``k`` is treated as "FWHM undefined, use 0").
+
+    Parameters
+    ----------
+    fit_results : list(float)
+        Parameters returned by CurveFitter.getParams() for a GAUSSIAN fit
+        (baseline, amplitude, center, sigma)
+    half_max : float
+        Half-max intensity value of the profile being fitted
+
+    Returns
+    -------
+    float
+        The k term
+
+    Raises
+    ------
+    ValueError, ZeroDivisionError
+        If the fit parameters make the half-max unreachable (e.g. a flat or
+        inverted fit); callers are expected to catch these.
+    """
+    base, amplitude, _center, sigma = fit_results[:4]
+    return -2 * sigma * sigma * math.log((half_max - base) / (amplitude - base))
+
+
 # ─── VARIABLES ──────────────────────────────────────────────────────────────────
 
 # OMERO server info
@@ -376,6 +398,19 @@ line_thickness = 1
 roi_size_cal = 15000
 final_size = 550
 half_final_size = final_size / 2
+
+# Number of Z slices (centered on the best slice) used for the axial profile
+AXIAL_PROFILE_SLICES = 40
+# Half-width (in pixels) of the lateral intensity profile on each side of
+# the brightest point; the profile has 2 * LATERAL_PROFILE_HALF_WIDTH + 1
+# points, and its fit curve is sampled at 4x that resolution
+LATERAL_PROFILE_HALF_WIDTH = 8
+# Half-range (nm) of the X axis on the axial FWHM plot
+AXIAL_PLOT_RANGE_NM = 4000
+# How many times to prompt the user to draw a ROI before giving up
+MAX_ROI_PROMPT_ATTEMPTS = 5
+# Background ROI side length, as a fraction of the main ROI size
+BG_ROI_FRACTION = 10
 
 # ─── CODE ───────────────────────────────────────────────────────────────────────
 
@@ -392,14 +427,10 @@ if __name__ == "__main__":
 
         image_wrappers = omerotools.parse_url(user_client, OMERO_link)
         image_wrappers.sort()
-        # else:
-        #     image_ids_array = []
-        #     image_ids_array.append(wm.getCurrentImage())
 
         omero_avg_table = []
         omero_avg_columns = OrderedDict()
 
-        # imps = BFImport(file_to_open)
         for image_index, image_wpr in enumerate(image_wrappers):
             kv_dict = ArrayList()
             kv_dict.clear()
@@ -411,7 +442,6 @@ if __name__ == "__main__":
             rm = RoiManager.getInstance()
             rm.reset()
 
-            # image_wpr = image_wrapper.toImagePlus()
             dataset_wpr = image_wpr.getDatasets(user_client)[0]
             dataset_id = dataset_wpr.getId()
             dataset_name = dataset_wpr.getName()
@@ -441,7 +471,7 @@ if __name__ == "__main__":
                 xy_voxel = cal.pixelWidth
                 z_voxel = cal.pixelDepth
 
-            # Awaiting ROI or quits after 5 tries
+            # Awaiting ROI or quits after MAX_ROI_PROMPT_ATTEMPTS tries
             count = 0
 
             omero_roi = True
@@ -456,7 +486,7 @@ if __name__ == "__main__":
                 omero_roi = False
                 imp.show()
                 WaitForUserDialog("Draw the region of interest and press OK").show()
-                if count == 5:
+                if count == MAX_ROI_PROMPT_ATTEMPTS:
                     sys.exit("Too many clicks without ROI")
                 else:
                     count = count + 1
@@ -471,8 +501,6 @@ if __name__ == "__main__":
             avg_FWHM_X = [[] for _ in range(imp.getNChannels())]
             avg_FWHM_Y = [[] for _ in range(imp.getNChannels())]
             avg_FWHM_Z = [[] for _ in range(imp.getNChannels())]
-
-            # omero_table = []
 
             omero_avg_columns["Image Name"] = String
 
@@ -493,11 +521,6 @@ if __name__ == "__main__":
                         4,
                         "Processing channel : ",
                     )
-
-                    # if region_index == 0:
-                    #     avg_FWHM_X.append([])
-                    #     avg_FWHM_Y.append([])
-                    #     avg_FWHM_Z.append([])
 
                     # Find brightest spot
                     IJ.run(imp, "Select None", "")
@@ -520,7 +543,6 @@ if __name__ == "__main__":
                         ref_chnl_z_coord = stack_stats["best_slice"]
 
                     ROI_size = round(roi_size_cal / xy_voxel)
-                    # ROI_size = region_roi.getBounds().width
                     half_ROI_size = round(ROI_size / 2)
 
                     centered_ROI = Roi(
@@ -533,7 +555,7 @@ if __name__ == "__main__":
                         imp_current_channel, specific_chnl=1, roi=centered_ROI
                     )
 
-                    ROI_size_bg = round(ROI_size / 10)
+                    ROI_size_bg = round(ROI_size / BG_ROI_FRACTION)
                     bg_ROI = Roi(ROI_size_bg, ROI_size_bg, ROI_size_bg, ROI_size_bg)
 
                     bg_subtraction(
@@ -572,10 +594,6 @@ if __name__ == "__main__":
 
                     best_slice = max_z / 2
 
-                    # imp_centered_ROI_current_channel.show()
-                    # sys.exit()
-
-                    # Projections
                     # X Projection
                     imp_x_proj = reslice_based_on_roi(
                         imp_centered_ROI_current_channel,
@@ -588,7 +606,6 @@ if __name__ == "__main__":
                     H = imp_x_proj.getHeight()
 
                     # Y Projection
-                    # IJ.selectWindow(imp_centered_ROI_current_channel.getTitle())
                     IJ.run(imp_centered_ROI_current_channel, "Select None", "")
                     imp_centered_ROI_current_channel.setSlice(best_slice)
                     imp_y_proj = reslice_based_on_roi(
@@ -612,7 +629,6 @@ if __name__ == "__main__":
                     imp_centered_ROI_current_channel_proj.setTitle("Project")
 
                     project_width = ROI_size * 2
-                    # imp_centered_ROI_current_channel_proj.show()
                     imp_centered_ROI_current_channel_proj = change_canvas_size(
                         imp_centered_ROI_current_channel_proj,
                         project_width,
@@ -637,8 +653,6 @@ if __name__ == "__main__":
                         True,
                         True,
                     )
-                    # scale_value = half_final_size / ROI_size
-
                     imp_centered_ROI_current_channel.show()
                     imp_centered_ROI_current_channel_proj.show()
                     imp_x_proj.show()
@@ -658,14 +672,10 @@ if __name__ == "__main__":
                         imp_montage_2, final_size, final_size, "Top-Left", False
                     )
 
-                    # imp_montage2 = imp_montage_2.resize(final_size, final_size, "none")
-
                     text_position_start = half_final_size
 
                     imp_montage_2.setTitle("Project")
                     imp_montage_2.show()
-
-                    # sys.exit()
 
                     imp_montage.changes = False
                     imp_x_proj.changes = False
@@ -699,11 +709,13 @@ if __name__ == "__main__":
                     curve_fitter_axial = CurveFitter(z_profile_x, z_profile_y)
                     curve_fitter_axial.doFit(CurveFitter.GAUSSIAN)
                     fit_results = curve_fitter_axial.getParams()
-                    rounded_fit_results = [round(num, 4) for num in fit_results]
 
                     # ─── PLOT ───────────────────────────────────────────────────────────────────────
 
-                    amplitude = min(40, imp_centered_ROI_current_channel.getNSlices())
+                    amplitude = min(
+                        AXIAL_PROFILE_SLICES,
+                        imp_centered_ROI_current_channel.getNSlices(),
+                    )
                     max_graph = 0
                     x_plot_ax_real = []
                     y_plot_ax_real = []
@@ -712,8 +724,7 @@ if __name__ == "__main__":
                         y_plot_ax_real.append(
                             z_profile_y[best_slice - amplitude / 2 + i]
                         )
-                        if y_plot_ax_real[i] >= max_graph:
-                            max_graph = y_plot_ax_real[i]
+                        max_graph = max(y_plot_ax_real[i], max_graph)
 
                     y_min = 66000
                     y_max = 0
@@ -731,24 +742,13 @@ if __name__ == "__main__":
                             )
                         )
 
-                        if y_plot_ax_fit[i] >= max_graph:
-                            max_graph = y_plot_ax_fit[i]
-                        if y_min > y_plot_ax_fit[i]:
-                            y_min = y_plot_ax_fit[i]
-                        if y_max < y_plot_ax_fit[i]:
-                            y_max = y_plot_ax_fit[i]
+                        max_graph = max(y_plot_ax_fit[i], max_graph)
+                        y_min = min(y_min, y_plot_ax_fit[i])
+                        y_max = max(y_max, y_plot_ax_fit[i])
 
                     HM = (y_max - y_min) / 2
                     try:
-                        k = (
-                            -2
-                            * fit_results[3]
-                            * fit_results[3]
-                            * math.log(
-                                (HM - fit_results[0])
-                                / (fit_results[1] - fit_results[0])
-                            )
-                        )
+                        k = gaussian_fit_half_max_k(fit_results, HM)
                     except (ValueError, ZeroDivisionError):
                         IJ.log(
                             "ISSUE WITH CHANNEL "
@@ -764,9 +764,11 @@ if __name__ == "__main__":
                             imp_montage_2.getHeight(),
                             2,
                         )
-                        stack_imp = ImagesToStack().run(
-                            [imp_montage_2, temp_imp, temp_imp]
-                        )
+                        stack_imp = ImagesToStack().run([
+                            imp_montage_2,
+                            temp_imp,
+                            temp_imp,
+                        ])
                         concat_array.append(stack_imp)
 
                         avg_FWHM_X[channel - 1].append(None)
@@ -781,7 +783,9 @@ if __name__ == "__main__":
                     fwhm_axial_plot = Plot(
                         "FWHM axial", "Z", "Intensity", x_plot_ax_fit, y_plot_ax_fit
                     )
-                    fwhm_axial_plot.setLimits(-4000, 4000, 0, max_graph * 1.1)
+                    fwhm_axial_plot.setLimits(
+                        -AXIAL_PLOT_RANGE_NM, AXIAL_PLOT_RANGE_NM, 0, max_graph * 1.1
+                    )
                     fwhm_axial_plot.add("circles", x_plot_ax_real, y_plot_ax_real)
                     fwhm_axial_plot.addLabel(0, 0, "FWHM axial =" + str(FWHMa) + "nm")
                     fwhm_axial_imp = fwhm_axial_plot.getImagePlus()
@@ -789,15 +793,16 @@ if __name__ == "__main__":
                         fwhm_axial_imp, final_size, final_size, "Center", False
                     )
 
-                    # fwhm_axial_imp.show()
                     # ─── FWHM LATERAL ───────────────────────────────────────────────────────────────
 
                     imp_centered_ROI_current_channel.setSlice(best_slice)
-                    x = range(-8, 9)
+                    x = range(
+                        -LATERAL_PROFILE_HALF_WIDTH, LATERAL_PROFILE_HALF_WIDTH + 1
+                    )
                     y = []
                     yy = []
 
-                    for i in range(17):
+                    for i in range(2 * LATERAL_PROFILE_HALF_WIDTH + 1):
                         temp_y = 0
                         temp_yy = 0
 
@@ -808,14 +813,14 @@ if __name__ == "__main__":
                             temp_y = (
                                 temp_y
                                 + imp_centered_ROI_current_channel.getPixel(
-                                    x2 - 8 + i, y2 + k
+                                    x2 - LATERAL_PROFILE_HALF_WIDTH + i, y2 + k
                                 )[0]
                                 / line_thickness
                             )
                             temp_yy = (
                                 temp_yy
                                 + imp_centered_ROI_current_channel.getPixel(
-                                    x2 + k, y2 - 8 + i
+                                    x2 + k, y2 - LATERAL_PROFILE_HALF_WIDTH + i
                                 )[0]
                                 / line_thickness
                             )
@@ -840,20 +845,21 @@ if __name__ == "__main__":
                     y_min = 66000
                     y_max = 0
                     max_graph = 0
-                    for i in range(17):
-                        x_plot_lat_real.append((i - 8) * xy_voxel)
+                    for i in range(2 * LATERAL_PROFILE_HALF_WIDTH + 1):
+                        x_plot_lat_real.append(
+                            (i - LATERAL_PROFILE_HALF_WIDTH) * xy_voxel
+                        )
                         y_plot_lat_real.append(y[i])
                         yy_plot_lat_real.append(yy[i])
 
-                        if max(y[i], yy[i]) >= max_graph:
-                            max_graph = max(y[i], yy[i])
+                        max_graph = max(max(y[i], yy[i]), max_graph)
 
                     x_plot_lat_fit = []
                     y_plot_lat_fit = []
                     yy_plot_lat_fit = []
 
-                    for i in range(65):
-                        x = i / 4.0 - 8.0
+                    for i in range(LATERAL_PROFILE_HALF_WIDTH * 8 + 1):
+                        x = i / 4.0 - LATERAL_PROFILE_HALF_WIDTH
                         x_plot_lat_fit.append(x * xy_voxel)
                         y_plot_lat_fit.append(
                             fit_results_lateral_1[0]
@@ -886,24 +892,15 @@ if __name__ == "__main__":
                             )
                         )
 
-                        if max(y_plot_lat_fit[i], yy_plot_lat_fit[i]) >= max_graph:
-                            max_graph = max(y_plot_lat_fit[i], yy_plot_lat_fit[i])
-                        if y_min > min(y_plot_lat_fit[i], yy_plot_lat_fit[i]):
-                            y_min = min(y_plot_lat_fit[i], yy_plot_lat_fit[i])
-                        if y_max < max(y_plot_lat_fit[i], yy_plot_lat_fit[i]):
-                            y_max = max(y_plot_lat_fit[i], yy_plot_lat_fit[i])
+                        max_graph = max(
+                            max(y_plot_lat_fit[i], yy_plot_lat_fit[i]), max_graph
+                        )
+                        y_min = min(y_min, min(y_plot_lat_fit[i], yy_plot_lat_fit[i]))
+                        y_max = max(y_max, max(y_plot_lat_fit[i], yy_plot_lat_fit[i]))
 
                     HM = (y_max - y_min) / 2
                     try:
-                        k = (
-                            -2
-                            * fit_results_lateral_1[3]
-                            * fit_results_lateral_1[3]
-                            * math.log(
-                                (HM - fit_results_lateral_1[0])
-                                / (fit_results_lateral_1[1] - fit_results_lateral_1[0])
-                            )
-                        )
+                        k = gaussian_fit_half_max_k(fit_results_lateral_1, HM)
                     except (ValueError, ZeroDivisionError):
                         IJ.log(
                             "ISSUE WITH CHANNEL "
@@ -919,15 +916,7 @@ if __name__ == "__main__":
                         FWHMl = 0
 
                     try:
-                        ky = (
-                            -2
-                            * fit_results_lateral_2[3]
-                            * fit_results_lateral_2[3]
-                            * math.log(
-                                (HM - fit_results_lateral_2[0])
-                                / (fit_results_lateral_2[1] - fit_results_lateral_2[0])
-                            )
-                        )
+                        ky = gaussian_fit_half_max_k(fit_results_lateral_2, HM)
                     except ZeroDivisionError:
                         ky = 0
                     try:
@@ -943,7 +932,10 @@ if __name__ == "__main__":
                         y_plot_lat_fit,
                     )
                     fwhm_lateral_plot.setLimits(
-                        -8 * xy_voxel, 8 * xy_voxel, 0, max_graph * 1.1
+                        -LATERAL_PROFILE_HALF_WIDTH * xy_voxel,
+                        LATERAL_PROFILE_HALF_WIDTH * xy_voxel,
+                        0,
+                        max_graph * 1.1,
                     )
                     fwhm_lateral_plot.setColor("blue")
                     fwhm_lateral_plot.add("line", x_plot_lat_fit, yy_plot_lat_fit)
@@ -969,14 +961,11 @@ if __name__ == "__main__":
                     imp_centered_ROI_current_channel.changes = False
                     imp_centered_ROI_current_channel.close()
 
-                    stack_imp = ImagesToStack().run(
-                        [imp_montage_2, fwhm_axial_imp, fwhm_lateral_imp]
-                    )
-
-                    # stack_imp.show()
-
-                    # stack_position = 1 + ((channel-1) * 3)
-                    stack_position = channel
+                    stack_imp = ImagesToStack().run([
+                        imp_montage_2,
+                        fwhm_axial_imp,
+                        fwhm_lateral_imp,
+                    ])
 
                     if channel == ref_chnl:
                         text_overlay = Overlay()
@@ -1086,8 +1075,6 @@ if __name__ == "__main__":
                     avg_FWHM_X[channel - 1].append(FWHMl)
                     avg_FWHM_Y[channel - 1].append(FWHMly)
                     avg_FWHM_Z[channel - 1].append(FWHMa)
-                    # kv_dict['C' + str(channel) + '_shift_Y'] = str(brightest_spot['Y_coord'] - C1_y_coord)
-                    # kv_dict['C' + str(channel) + '_shift_Z'] = str(stack_stats['best_slice'] - C1_z_coord)
 
                     set_roi_color_and_position(
                         date_text, Color.red, position_frame=channel_index + 1
@@ -1115,7 +1102,6 @@ if __name__ == "__main__":
                     text_overlay.add(fwhml_avg_text)
                     text_overlay.add(fwhma_text)
 
-                    # stack_imp.setOverlay(text_overlay)
                     concat_array.append(stack_imp)
 
                     kv_dict.add(
@@ -1162,7 +1148,8 @@ if __name__ == "__main__":
                 concat_imp.flattenStack()
 
                 fixed_title = (
-                    re.sub(r"\.([^.]*)$", r"", imp.getTitle())
+                    re
+                    .sub(r"\.([^.]*)$", r"", imp.getTitle())
                     .replace(" ", "_")
                     .replace(":", "_")
                 )
@@ -1213,13 +1200,11 @@ if __name__ == "__main__":
                         )
                     )
 
-                average_values.extend(
-                    [
-                        Double(misc.calculate_mean_and_stdv(avg_FWHM_X[i])[0]),
-                        Double(misc.calculate_mean_and_stdv(avg_FWHM_Y[i])[0]),
-                        Double(misc.calculate_mean_and_stdv(avg_FWHM_Z[i])[0]),
-                    ]
-                )
+                average_values.extend([
+                    Double(misc.calculate_mean_and_stdv(avg_FWHM_X[i])[0]),
+                    Double(misc.calculate_mean_and_stdv(avg_FWHM_Y[i])[0]),
+                    Double(misc.calculate_mean_and_stdv(avg_FWHM_Z[i])[0]),
+                ])
 
                 omero_avg_columns["C" + str(i) + " FWHM Axial X"] = Double
                 omero_avg_columns["C" + str(i) + " FWHM Axial Y"] = Double
@@ -1233,17 +1218,15 @@ if __name__ == "__main__":
             omero_avg_columns["Objective NA"] = String
             omero_avg_columns["Image"] = ImageData
 
-            average_values.extend(
-                [
-                    acq_metadata_dict["acquisition_date"],
-                    # Integer not supported, so have to use Long
-                    Long(acq_metadata_dict["acquisition_date_number"]),
-                    project_name,
-                    str(int(acq_metadata_dict["objective_magnification"])) + "x",
-                    str(acq_metadata_dict["objective_na"]),
-                    image_wpr.asImageData(),
-                ]
-            )
+            average_values.extend([
+                acq_metadata_dict["acquisition_date"],
+                # Integer not supported, so have to use Long
+                Long(acq_metadata_dict["acquisition_date_number"]),
+                project_name,
+                str(int(acq_metadata_dict["objective_magnification"])) + "x",
+                str(acq_metadata_dict["objective_na"]),
+                image_wpr.asImageData(),
+            ])
 
             kv_dict.add(
                 NamedValue("ACQUISITION_DATE", acq_metadata_dict["acquisition_date"])
@@ -1274,9 +1257,6 @@ if __name__ == "__main__":
             imp.close()
             omero_avg_table.append(average_values)
 
-            # omero_columns = create_table_columns(omero_columns)
-
-        # upload_array_as_omero_table(ctx, gateway, map(list, zip(*omero_table)), omero_columns, image_id)
         omerotools.upload_array_as_omero_table(
             user_client,
             "PSF Inspector results",
